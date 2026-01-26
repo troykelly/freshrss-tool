@@ -89,6 +89,22 @@ python3 scripts/freshrss.py counts
 python3 scripts/freshrss.py unread --n 20 --pretty
 ```
 
+### Digest (chat-friendly list)
+
+```bash
+python3 scripts/freshrss.py digest --n 20
+python3 scripts/freshrss.py digest --n 20 --snippet-chars 220
+```
+
+### Article (cached body)
+
+If an article is paywalled on the origin site, the feed/FreshRSS may still have a summary or full content.
+
+```bash
+python3 scripts/freshrss.py article --id <item-id>
+python3 scripts/freshrss.py article --id <item-id> --html
+```
+
 ### Triage (numbered list)
 
 ```bash

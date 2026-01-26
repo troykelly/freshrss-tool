@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import html
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -31,6 +33,7 @@ import textwrap
 import time
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 
@@ -239,10 +242,64 @@ def iso(ts: Optional[int]) -> str:
         return str(ts)
 
 
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts: List[str] = []
+
+    def handle_data(self, data: str) -> None:
+        if data:
+            self.parts.append(data)
+
+
+def _html_to_text(s: str) -> str:
+    # Basic HTML -> text for chat/digest use.
+    s = s or ""
+    parser = _TextExtractor()
+    try:
+        parser.feed(s)
+    except Exception:
+        # fall back to naive stripping
+        return re.sub(r"<[^>]+>", " ", s)
+    text = " ".join(parser.parts)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
 def _item_link(item: Dict[str, Any]) -> str:
     for alt in item.get("alternate") or []:
         if isinstance(alt, dict) and alt.get("href"):
             return str(alt["href"])
+    return ""
+
+
+def _item_source_title(item: Dict[str, Any]) -> str:
+    origin = item.get("origin")
+    if isinstance(origin, dict):
+        return str(origin.get("title") or "").strip()
+    return ""
+
+
+def _item_domain(item: Dict[str, Any]) -> str:
+    url = _item_link(item)
+    if not url:
+        return ""
+    try:
+        host = urllib.parse.urlparse(url).netloc
+        return host
+    except Exception:
+        return ""
+
+
+def _item_content_html(item: Dict[str, Any]) -> str:
+    # Prefer full content; fall back to summary.
+    content = item.get("content")
+    if isinstance(content, dict) and isinstance(content.get("content"), str):
+        return content["content"]
+    summary = item.get("summary")
+    if isinstance(summary, dict) and isinstance(summary.get("content"), str):
+        return summary["content"]
     return ""
 
 
@@ -254,6 +311,13 @@ def pretty_items(items: List[Dict[str, Any]]) -> str:
         published = iso(it.get("published"))
         lines.append(f"- {title}\n  {url}\n  {published}")
     return "\n".join(lines)
+
+
+def _truncate(s: str, n: int) -> str:
+    s = (s or "").strip()
+    if n <= 0 or len(s) <= n:
+        return s
+    return s[: max(0, n - 1)].rstrip() + "…"
 
 
 def fetch_unread(auth: str, n: int) -> Dict[str, Any]:
@@ -308,6 +372,87 @@ def cmd_unread(args: argparse.Namespace) -> None:
         print(pretty_items(data["items"]))
     else:
         print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def cmd_digest(args: argparse.Namespace) -> None:
+    """A chat-friendly digest list for unread items."""
+    auth = _auth_from_op()
+    data = fetch_unread(auth, args.n)
+    items = data.get("items")
+    if not isinstance(items, list):
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return
+
+    lines: List[str] = []
+    for idx, it in enumerate(items, start=1):
+        title = (it.get("title") or "").strip()
+        url = _item_link(it)
+        domain = _item_domain(it)
+        source = _item_source_title(it)
+        published = iso(it.get("published"))
+
+        snippet = ""
+        if args.snippet_chars and int(args.snippet_chars) > 0:
+            html_body = _item_content_html(it)
+            snippet = _truncate(_html_to_text(html_body), int(args.snippet_chars))
+
+        meta_bits = [b for b in [domain or source, published] if b]
+        meta = " · ".join(meta_bits)
+        if meta:
+            lines.append(f"{idx}. {title}\n   {url}\n   {meta}")
+        else:
+            lines.append(f"{idx}. {title}\n   {url}")
+        if snippet:
+            lines.append(f"   {snippet}")
+
+    print("\n".join(lines))
+
+
+def cmd_article(args: argparse.Namespace) -> None:
+    """Print the cached article body (from content/summary) for a given item id."""
+    auth = _auth_from_op()
+    data = fetch_unread(auth, args.n)
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise RuntimeError("Could not load items")
+
+    target_id = args.id
+    item = None
+    for it in items:
+        if str(it.get("id")) == target_id:
+            item = it
+            break
+
+    if item is None:
+        raise RuntimeError(
+            "Item id not found in the current unread batch. "
+            "Re-run with a larger --n, or copy the id from triage/digest."
+        )
+
+    title = (item.get("title") or "").strip()
+    url = _item_link(item)
+    published = iso(item.get("published"))
+    html_body = _item_content_html(item)
+
+    if args.json:
+        print(json.dumps(item, indent=2, sort_keys=True))
+        return
+
+    print(title)
+    if url:
+        print(url)
+    if published:
+        print(published)
+    print("")
+
+    if not html_body:
+        print("(No cached article body in feed; falling back to original URL.)")
+        return
+
+    if args.html:
+        print(html_body)
+    else:
+        print(_html_to_text(html_body))
 
 
 def edit_tags(
@@ -524,6 +669,26 @@ def build_parser() -> argparse.ArgumentParser:
     c_unread.add_argument("--n", type=int, default=20, help="Number of items")
     c_unread.add_argument("--pretty", action="store_true", help="Human-friendly output")
     c_unread.set_defaults(func=cmd_unread)
+
+    c_digest = sub.add_parser("digest", help="Chat-friendly digest for unread items")
+    c_digest.add_argument("--n", type=int, default=20, help="Number of items")
+    c_digest.add_argument(
+        "--snippet-chars",
+        type=int,
+        default=0,
+        help="Include a short snippet (approx chars) from cached content/summary",
+    )
+    c_digest.set_defaults(func=cmd_digest)
+
+    c_article = sub.add_parser(
+        "article",
+        help="Print cached article body (content/summary) for an item id",
+    )
+    c_article.add_argument("--id", required=True, help="Item id (from triage/digest)")
+    c_article.add_argument("--n", type=int, default=50, help="Fetch this many unread items to search")
+    c_article.add_argument("--html", action="store_true", help="Output HTML instead of text")
+    c_article.add_argument("--json", action="store_true", help="Raw JSON for the item")
+    c_article.set_defaults(func=cmd_article)
 
     c_mark = sub.add_parser("mark-read", help="Mark items read")
     c_mark.add_argument("--id", action="append", required=True, help="Item id (repeatable)")

@@ -93,6 +93,10 @@ class FreshRSSTests(unittest.TestCase):
         data = freshrss._maybe_json(b"{\"x\":1}", "application/json")
         self.assertEqual(data["x"], 1)
 
+    def test_html_to_text(self):
+        s = "<p>Hello <b>world</b> &amp; friends</p>"
+        self.assertEqual(freshrss._html_to_text(s), "Hello world & friends")
+
 
 if __name__ == "__main__":
     unittest.main()
