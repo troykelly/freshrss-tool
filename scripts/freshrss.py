@@ -265,6 +265,17 @@ def fetch_unread(auth: str, n: int) -> Dict[str, Any]:
     return data
 
 
+def fetch_starred(auth: str, n: int) -> Dict[str, Any]:
+    params: Dict[str, Any] = {
+        "output": "json",
+        "n": n,
+    }
+    data = authed_get("/reader/api/0/stream/contents/starred", auth, params=params)
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Unexpected starred response: {data!r}")
+    return data
+
+
 def _auth_from_op() -> str:
     cached = _load_cached_auth()
     if cached:
@@ -295,18 +306,67 @@ def cmd_unread(args: argparse.Namespace) -> None:
         print(json.dumps(data, indent=2, sort_keys=True))
 
 
-def cmd_mark_read(args: argparse.Namespace) -> None:
-    auth = _auth_from_op()
-    write_token = get_write_token(auth)
+def edit_tags(
+    auth: str,
+    item_ids: List[str],
+    add: Optional[List[str]] = None,
+    remove: Optional[List[str]] = None,
+) -> Any:
+    """Edit tags on one or more items.
 
-    form: List[Tuple[str, Any]] = [
-        ("ac", "edit-tags"),
-        ("a", "user/-/state/com.google/read"),
-    ]
-    for item_id in args.id:
+    Google Reader API conventions:
+      - a=... adds a tag
+      - r=... removes a tag (e.g. remove read => mark unread)
+    """
+    write_token = get_write_token(auth)
+    form: List[Tuple[str, Any]] = [("ac", "edit-tags")]
+    for t in add or []:
+        form.append(("a", t))
+    for t in remove or []:
+        form.append(("r", t))
+    for item_id in item_ids:
         form.append(("i", item_id))
 
-    resp = authed_post("/reader/api/0/edit-tag", auth, data=form, write_token=write_token)
+    return authed_post("/reader/api/0/edit-tag", auth, data=form, write_token=write_token)
+
+
+def cmd_mark_read(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_tags(
+        auth,
+        item_ids=[str(x) for x in args.id],
+        add=["user/-/state/com.google/read"],
+    )
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_mark_unread(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_tags(
+        auth,
+        item_ids=[str(x) for x in args.id],
+        remove=["user/-/state/com.google/read"],
+    )
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_star(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_tags(
+        auth,
+        item_ids=[str(x) for x in args.id],
+        add=["user/-/state/com.google/starred"],
+    )
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_unstar(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_tags(
+        auth,
+        item_ids=[str(x) for x in args.id],
+        remove=["user/-/state/com.google/starred"],
+    )
     print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
 
 
@@ -321,9 +381,25 @@ def _parse_indices(values: List[str]) -> List[int]:
     return out
 
 
+def _indices_to_ids(items: List[Dict[str, Any]], indices: List[int]) -> List[str]:
+    chosen: List[str] = []
+    for i in indices:
+        if i < 1 or i > len(items):
+            raise RuntimeError(f"Index out of range: {i} (1..{len(items)})")
+        item_id = items[i - 1].get("id")
+        if item_id:
+            chosen.append(str(item_id))
+    return chosen
+
+
 def cmd_triage(args: argparse.Namespace) -> None:
     auth = _auth_from_op()
-    data = fetch_unread(auth, args.n)
+
+    if args.starred:
+        data = fetch_starred(auth, args.n)
+    else:
+        data = fetch_unread(auth, args.n)
+
     items = data.get("items")
     if not isinstance(items, list):
         print(json.dumps(data, indent=2, sort_keys=True))
@@ -350,29 +426,30 @@ def cmd_triage(args: argparse.Namespace) -> None:
             if it.get("id"):
                 print(it["id"])
 
+    # Optional actions
+    actions: List[Tuple[str, Optional[List[str]], Optional[List[str]], Optional[List[str]]]] = []
+    # (label, indices_spec_list, add_tags, remove_tags)
     if args.mark_read:
-        indices = _parse_indices(args.mark_read)
-        chosen: List[str] = []
-        for i in indices:
-            if i < 1 or i > len(items):
-                raise RuntimeError(f"Index out of range: {i} (1..{len(items)})")
-            item_id = items[i - 1].get("id")
-            if item_id:
-                chosen.append(str(item_id))
+        actions.append(("mark-read", args.mark_read, ["user/-/state/com.google/read"], None))
+    if args.mark_unread:
+        actions.append(("mark-unread", args.mark_unread, None, ["user/-/state/com.google/read"]))
+    if args.star:
+        actions.append(("star", args.star, ["user/-/state/com.google/starred"], None))
+    if args.unstar:
+        actions.append(("unstar", args.unstar, None, ["user/-/state/com.google/starred"]))
 
-        if chosen:
-            write_token = get_write_token(auth)
-            form: List[Tuple[str, Any]] = [
-                ("ac", "edit-tags"),
-                ("a", "user/-/state/com.google/read"),
-            ]
-            for item_id in chosen:
-                form.append(("i", item_id))
-            resp = authed_post("/reader/api/0/edit-tag", auth, data=form, write_token=write_token)
-            if args.quiet:
-                return
-            print("\n# mark-read result")
-            print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+    for label, indices_spec, add_tags, remove_tags in actions:
+        if not indices_spec:
+            continue
+        indices = _parse_indices(indices_spec)
+        chosen = _indices_to_ids(items, indices)
+        if not chosen:
+            continue
+        resp = edit_tags(auth, item_ids=chosen, add=add_tags, remove=remove_tags)
+        if args.quiet:
+            continue
+        print(f"\n# {label} result")
+        print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -408,16 +485,44 @@ def build_parser() -> argparse.ArgumentParser:
     c_mark.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
     c_mark.set_defaults(func=cmd_mark_read)
 
+    c_unread = sub.add_parser("mark-unread", help="Mark items unread")
+    c_unread.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
+    c_unread.set_defaults(func=cmd_mark_unread)
+
+    c_star = sub.add_parser("star", help="Star items")
+    c_star.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
+    c_star.set_defaults(func=cmd_star)
+
+    c_unstar = sub.add_parser("unstar", help="Unstar items")
+    c_unstar.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
+    c_unstar.set_defaults(func=cmd_unstar)
+
     c_triage = sub.add_parser(
         "triage",
-        help="Show a numbered list of unread items (optionally mark selected ones read)",
+        help="Show a numbered list of items (unread by default; optionally take actions by index)",
     )
     c_triage.add_argument("--n", type=int, default=30, help="Number of items")
     c_triage.add_argument("--json", action="store_true", help="Raw JSON output")
+    c_triage.add_argument("--starred", action="store_true", help="Show starred items instead of unread")
     c_triage.add_argument(
         "--mark-read",
         action="append",
         help="Mark item(s) read by index (e.g. --mark-read 1,2,5). Repeatable.",
+    )
+    c_triage.add_argument(
+        "--mark-unread",
+        action="append",
+        help="Mark item(s) unread by index (e.g. --mark-unread 3,4). Repeatable.",
+    )
+    c_triage.add_argument(
+        "--star",
+        action="append",
+        help="Star item(s) by index (e.g. --star 1,2). Repeatable.",
+    )
+    c_triage.add_argument(
+        "--unstar",
+        action="append",
+        help="Unstar item(s) by index (e.g. --unstar 7). Repeatable.",
     )
     c_triage.add_argument("--quiet", action="store_true", help="No result output")
     c_triage.add_argument("--print-ids", action="store_true", help="Also print the ids")

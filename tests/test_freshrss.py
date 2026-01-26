@@ -43,6 +43,26 @@ class FreshRSSTests(unittest.TestCase):
                 auth = freshrss.clientlogin("u", "p")
                 self.assertEqual(auth, "token123")
 
+    def test_edit_tags_builds_form(self):
+        # Ensure we send expected edit-tag fields.
+        with mock.patch.object(freshrss, "get_write_token", return_value="WT"):
+            with mock.patch.object(freshrss, "authed_post") as ap:
+                freshrss.edit_tags(
+                    auth="AUTH",
+                    item_ids=["id1", "id2"],
+                    add=["user/-/state/com.google/starred"],
+                    remove=["user/-/state/com.google/read"],
+                )
+                args, kwargs = ap.call_args
+                self.assertEqual(args[0], "/reader/api/0/edit-tag")
+                form = kwargs["data"]
+                self.assertIn(("ac", "edit-tags"), form)
+                self.assertIn(("a", "user/-/state/com.google/starred"), form)
+                self.assertIn(("r", "user/-/state/com.google/read"), form)
+                self.assertIn(("i", "id1"), form)
+                self.assertIn(("i", "id2"), form)
+                self.assertEqual(kwargs["write_token"], "WT")
+
     def test_http_encodes_params_doseq(self):
         # Ensure list params get encoded as repeated keys.
         captured = {}

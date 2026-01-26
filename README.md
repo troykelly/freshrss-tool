@@ -90,14 +90,24 @@ python3 scripts/freshrss.py unread --n 20 --pretty
 
 ```bash
 python3 scripts/freshrss.py triage --n 30
-# mark items 1,2,5 read (by index)
+
+# actions by index
 python3 scripts/freshrss.py triage --n 30 --mark-read 1,2,5
+python3 scripts/freshrss.py triage --n 30 --star 1,2
+python3 scripts/freshrss.py triage --n 30 --mark-unread 3
+python3 scripts/freshrss.py triage --n 30 --unstar 7
+
+# view starred list
+python3 scripts/freshrss.py triage --starred --n 30
 ```
 
-### Mark items read (by id)
+### Mark/star items (by id)
 
 ```bash
-python3 scripts/freshrss.py mark-read --id <item-id> [--id <item-id> ...]
+python3 scripts/freshrss.py mark-read   --id <item-id> [--id <item-id> ...]
+python3 scripts/freshrss.py mark-unread --id <item-id> [--id <item-id> ...]
+python3 scripts/freshrss.py star        --id <item-id> [--id <item-id> ...]
+python3 scripts/freshrss.py unstar      --id <item-id> [--id <item-id> ...]
 ```
 
 ---
