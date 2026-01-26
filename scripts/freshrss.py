@@ -34,8 +34,12 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 
-DEFAULT_USER_REF = "op://Aperim/FreshRSS | ProdCity | Troy/username"
-DEFAULT_PASS_REF = "op://Aperim/FreshRSS | ProdCity | Troy/api password"
+# Defaults are set to Troy's 1Password item UUID because the title contains a '|'
+# which 1Password secret references do not accept.
+# Override via FRESHRSS_USER_REF / FRESHRSS_PASS_REF if you store credentials elsewhere.
+DEFAULT_USER_REF = "op://Aperim/zrde4yjlfgywc2q6yaoq33doa4/username"
+# "api password" field id from the same item
+DEFAULT_PASS_REF = "op://Aperim/zrde4yjlfgywc2q6yaoq33doa4/uembtwffq4smphok6d4vr5h2pi"
 
 
 class HttpError(RuntimeError):

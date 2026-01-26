@@ -49,6 +49,9 @@ Defaults (as recorded in `TOOLS.md`):
 - Item: `FreshRSS | ProdCity | Troy`
 - Fields: `username` + `api password`
 
+⚠️ 1Password secret references don’t allow some characters (notably `|`) in the *item title*.
+So this tool defaults to using Troy’s **item UUID** instead of the title.
+
 Override the 1Password references:
 
 ```bash
