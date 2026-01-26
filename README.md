@@ -102,6 +102,7 @@ If an article is paywalled on the origin site, the feed/FreshRSS may still have 
 
 ```bash
 python3 scripts/freshrss.py article --id <item-id>
+python3 scripts/freshrss.py article --index 4   # 1-based index from triage/digest
 python3 scripts/freshrss.py article --id <item-id> --html
 ```
 
@@ -109,6 +110,7 @@ python3 scripts/freshrss.py article --id <item-id> --html
 
 ```bash
 python3 scripts/freshrss.py triage --n 30
+python3 scripts/freshrss.py triage --n 30 --snippet-chars 160
 
 # actions by index
 python3 scripts/freshrss.py triage --n 30 --mark-read 1,2,5

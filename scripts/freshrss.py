@@ -409,24 +409,33 @@ def cmd_digest(args: argparse.Namespace) -> None:
 
 
 def cmd_article(args: argparse.Namespace) -> None:
-    """Print the cached article body (from content/summary) for a given item id."""
+    """Print the cached article body (from content/summary) for a given item id or index."""
     auth = _auth_from_op()
     data = fetch_unread(auth, args.n)
     items = data.get("items")
     if not isinstance(items, list):
         raise RuntimeError("Could not load items")
 
-    target_id = args.id
     item = None
-    for it in items:
-        if str(it.get("id")) == target_id:
-            item = it
-            break
+
+    if args.index is not None:
+        idx = int(args.index)
+        if idx < 1 or idx > len(items):
+            raise RuntimeError(f"Index out of range: {idx} (1..{len(items)})")
+        item = items[idx - 1]
+    else:
+        target_id = args.id
+        if not target_id:
+            raise RuntimeError("Provide --id or --index")
+        for it in items:
+            if str(it.get("id")) == target_id:
+                item = it
+                break
 
     if item is None:
         raise RuntimeError(
-            "Item id not found in the current unread batch. "
-            "Re-run with a larger --n, or copy the id from triage/digest."
+            "Item not found in the current unread batch. "
+            "Re-run with a larger --n, or use --index from the current triage/digest."
         )
 
     title = (item.get("title") or "").strip()
@@ -593,7 +602,13 @@ def cmd_triage(args: argparse.Namespace) -> None:
         title = (it.get("title") or "").strip()
         url = _item_link(it)
         published = iso(it.get("published"))
+
         lines.append(f"{idx:>2}. {title}\n    {url}\n    id={item_id}  {published}")
+
+        if args.snippet_chars and int(args.snippet_chars) > 0:
+            snippet = _truncate(_html_to_text(_item_content_html(it)), int(args.snippet_chars))
+            if snippet:
+                lines.append(f"    {snippet}")
 
     print("\n".join(lines))
 
@@ -684,7 +699,9 @@ def build_parser() -> argparse.ArgumentParser:
         "article",
         help="Print cached article body (content/summary) for an item id",
     )
-    c_article.add_argument("--id", required=True, help="Item id (from triage/digest)")
+    g = c_article.add_mutually_exclusive_group(required=True)
+    g.add_argument("--id", help="Item id (from triage/digest)")
+    g.add_argument("--index", type=int, help="Item index from current unread batch (1-based)")
     c_article.add_argument("--n", type=int, default=50, help="Fetch this many unread items to search")
     c_article.add_argument("--html", action="store_true", help="Output HTML instead of text")
     c_article.add_argument("--json", action="store_true", help="Raw JSON for the item")
@@ -722,6 +739,12 @@ def build_parser() -> argparse.ArgumentParser:
     c_triage.add_argument("--n", type=int, default=30, help="Number of items")
     c_triage.add_argument("--json", action="store_true", help="Raw JSON output")
     c_triage.add_argument("--starred", action="store_true", help="Show starred items instead of unread")
+    c_triage.add_argument(
+        "--snippet-chars",
+        type=int,
+        default=0,
+        help="Include a short snippet (approx chars) from cached content/summary",
+    )
     c_triage.add_argument(
         "--mark-read",
         action="append",
