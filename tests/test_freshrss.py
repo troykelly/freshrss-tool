@@ -52,6 +52,7 @@ class FreshRSSTests(unittest.TestCase):
                     item_ids=["id1", "id2"],
                     add=["user/-/state/com.google/starred"],
                     remove=["user/-/state/com.google/read"],
+                    annotation="hello",
                 )
                 args, kwargs = ap.call_args
                 self.assertEqual(args[0], "/reader/api/0/edit-tag")
@@ -59,6 +60,7 @@ class FreshRSSTests(unittest.TestCase):
                 self.assertIn(("ac", "edit-tags"), form)
                 self.assertIn(("a", "user/-/state/com.google/starred"), form)
                 self.assertIn(("r", "user/-/state/com.google/read"), form)
+                self.assertIn(("annotation", "hello"), form)
                 self.assertIn(("i", "id1"), form)
                 self.assertIn(("i", "id2"), form)
                 self.assertEqual(kwargs["write_token"], "WT")

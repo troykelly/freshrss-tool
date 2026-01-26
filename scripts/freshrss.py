@@ -311,12 +311,17 @@ def edit_tags(
     item_ids: List[str],
     add: Optional[List[str]] = None,
     remove: Optional[List[str]] = None,
+    annotation: Optional[str] = None,
 ) -> Any:
     """Edit tags on one or more items.
 
     Google Reader API conventions:
       - a=... adds a tag
       - r=... removes a tag (e.g. remove read => mark unread)
+
+    Sharing:
+      - Add user/-/state/com.google/broadcast to share
+      - Some implementations accept `annotation` for "share with note"
     """
     write_token = get_write_token(auth)
     form: List[Tuple[str, Any]] = [("ac", "edit-tags")]
@@ -324,6 +329,8 @@ def edit_tags(
         form.append(("a", t))
     for t in remove or []:
         form.append(("r", t))
+    if annotation:
+        form.append(("annotation", annotation))
     for item_id in item_ids:
         form.append(("i", item_id))
 
@@ -366,6 +373,27 @@ def cmd_unstar(args: argparse.Namespace) -> None:
         auth,
         item_ids=[str(x) for x in args.id],
         remove=["user/-/state/com.google/starred"],
+    )
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_share(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_tags(
+        auth,
+        item_ids=[str(x) for x in args.id],
+        add=["user/-/state/com.google/broadcast"],
+        annotation=args.annotation,
+    )
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_unshare(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_tags(
+        auth,
+        item_ids=[str(x) for x in args.id],
+        remove=["user/-/state/com.google/broadcast"],
     )
     print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
 
@@ -427,25 +455,37 @@ def cmd_triage(args: argparse.Namespace) -> None:
                 print(it["id"])
 
     # Optional actions
-    actions: List[Tuple[str, Optional[List[str]], Optional[List[str]], Optional[List[str]]]] = []
-    # (label, indices_spec_list, add_tags, remove_tags)
+    actions: List[
+        Tuple[
+            str,
+            Optional[List[str]],
+            Optional[List[str]],
+            Optional[List[str]],
+            Optional[str],
+        ]
+    ] = []
+    # (label, indices_spec_list, add_tags, remove_tags, annotation)
     if args.mark_read:
-        actions.append(("mark-read", args.mark_read, ["user/-/state/com.google/read"], None))
+        actions.append(("mark-read", args.mark_read, ["user/-/state/com.google/read"], None, None))
     if args.mark_unread:
-        actions.append(("mark-unread", args.mark_unread, None, ["user/-/state/com.google/read"]))
+        actions.append(("mark-unread", args.mark_unread, None, ["user/-/state/com.google/read"], None))
     if args.star:
-        actions.append(("star", args.star, ["user/-/state/com.google/starred"], None))
+        actions.append(("star", args.star, ["user/-/state/com.google/starred"], None, None))
     if args.unstar:
-        actions.append(("unstar", args.unstar, None, ["user/-/state/com.google/starred"]))
+        actions.append(("unstar", args.unstar, None, ["user/-/state/com.google/starred"], None))
+    if args.share:
+        actions.append(("share", args.share, ["user/-/state/com.google/broadcast"], None, args.annotation))
+    if args.unshare:
+        actions.append(("unshare", args.unshare, None, ["user/-/state/com.google/broadcast"], None))
 
-    for label, indices_spec, add_tags, remove_tags in actions:
+    for label, indices_spec, add_tags, remove_tags, annotation in actions:
         if not indices_spec:
             continue
         indices = _parse_indices(indices_spec)
         chosen = _indices_to_ids(items, indices)
         if not chosen:
             continue
-        resp = edit_tags(auth, item_ids=chosen, add=add_tags, remove=remove_tags)
+        resp = edit_tags(auth, item_ids=chosen, add=add_tags, remove=remove_tags, annotation=annotation)
         if args.quiet:
             continue
         print(f"\n# {label} result")
@@ -497,6 +537,15 @@ def build_parser() -> argparse.ArgumentParser:
     c_unstar.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
     c_unstar.set_defaults(func=cmd_unstar)
 
+    c_share = sub.add_parser("share", help="Share items (broadcast)")
+    c_share.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
+    c_share.add_argument("--annotation", help="Optional share note (if supported)")
+    c_share.set_defaults(func=cmd_share)
+
+    c_unshare = sub.add_parser("unshare", help="Unshare items (remove broadcast)")
+    c_unshare.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
+    c_unshare.set_defaults(func=cmd_unshare)
+
     c_triage = sub.add_parser(
         "triage",
         help="Show a numbered list of items (unread by default; optionally take actions by index)",
@@ -523,6 +572,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--unstar",
         action="append",
         help="Unstar item(s) by index (e.g. --unstar 7). Repeatable.",
+    )
+    c_triage.add_argument(
+        "--share",
+        action="append",
+        help="Share item(s) by index (broadcast) (e.g. --share 1,2). Repeatable.",
+    )
+    c_triage.add_argument(
+        "--unshare",
+        action="append",
+        help="Unshare item(s) by index (remove broadcast) (e.g. --unshare 7). Repeatable.",
+    )
+    c_triage.add_argument(
+        "--annotation",
+        help="Optional note when sharing (applies to --share actions; if supported by server)",
     )
     c_triage.add_argument("--quiet", action="store_true", help="No result output")
     c_triage.add_argument("--print-ids", action="store_true", help="Also print the ids")

@@ -96,6 +96,8 @@ python3 scripts/freshrss.py triage --n 30 --mark-read 1,2,5
 python3 scripts/freshrss.py triage --n 30 --star 1,2
 python3 scripts/freshrss.py triage --n 30 --mark-unread 3
 python3 scripts/freshrss.py triage --n 30 --unstar 7
+python3 scripts/freshrss.py triage --n 30 --share 1,2 --annotation "Worth reading"
+python3 scripts/freshrss.py triage --n 30 --unshare 4
 
 # view starred list
 python3 scripts/freshrss.py triage --starred --n 30
@@ -108,6 +110,8 @@ python3 scripts/freshrss.py mark-read   --id <item-id> [--id <item-id> ...]
 python3 scripts/freshrss.py mark-unread --id <item-id> [--id <item-id> ...]
 python3 scripts/freshrss.py star        --id <item-id> [--id <item-id> ...]
 python3 scripts/freshrss.py unstar      --id <item-id> [--id <item-id> ...]
+python3 scripts/freshrss.py share       --id <item-id> [--id <item-id> ...] [--annotation "..."]
+python3 scripts/freshrss.py unshare     --id <item-id> [--id <item-id> ...]
 ```
 
 ---
