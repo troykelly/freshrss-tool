@@ -30,6 +30,14 @@ Auth flow:
 2. For read-only calls: `Authorization: GoogleLogin auth=<Auth>`
 3. For write calls: fetch a write token via `/reader/api/0/token` and include it in POSTs (as `T=<token>`)
 
+Optional auth caching:
+- Disabled by default (auth token is sensitive)
+- Enable a short-lived on-disk cache:
+
+```bash
+export FRESHRSS_AUTH_CACHE_SECONDS=300  # 5 minutes
+```
+
 ---
 
 ## Auth / secrets
@@ -78,7 +86,15 @@ python3 scripts/freshrss.py counts
 python3 scripts/freshrss.py unread --n 20 --pretty
 ```
 
-### Mark items read
+### Triage (numbered list)
+
+```bash
+python3 scripts/freshrss.py triage --n 30
+# mark items 1,2,5 read (by index)
+python3 scripts/freshrss.py triage --n 30 --mark-read 1,2,5
+```
+
+### Mark items read (by id)
 
 ```bash
 python3 scripts/freshrss.py mark-read --id <item-id> [--id <item-id> ...]

@@ -4,11 +4,18 @@
 Tiny CLI for FreshRSS via the Google Reader compatible API.
 
 Design goals:
-- No secrets on disk / in repo
+- No secrets in repo
 - Pull credentials from 1Password at runtime (via `op read`)
 - Zero non-stdlib dependencies
 
 Requires: Python 3.9+
+
+Notes on auth caching:
+- FreshRSS ClientLogin returns an auth token.
+- You *can* cache it on disk to avoid re-authing for every command, but it is
+  effectively a bearer secret.
+- This tool keeps caching OFF by default.
+- Enable short-lived caching with FRESHRSS_AUTH_CACHE_SECONDS.
 """
 
 from __future__ import annotations
@@ -17,9 +24,11 @@ import argparse
 import datetime as dt
 import json
 import os
+import stat
 import subprocess
 import sys
 import textwrap
+import time
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -59,6 +68,62 @@ def freshrss_api_base() -> str:
     return base_url.rstrip("/") + "/api/greader.php"
 
 
+def _cache_dir() -> str:
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if xdg:
+        return xdg
+    return os.path.join(os.path.expanduser("~"), ".cache")
+
+
+def _auth_cache_path() -> str:
+    return os.path.join(_cache_dir(), "freshrss-tool", "auth.json")
+
+
+def _load_cached_auth() -> Optional[str]:
+    cache_seconds = int(os.environ.get("FRESHRSS_AUTH_CACHE_SECONDS", "0") or "0")
+    if cache_seconds <= 0:
+        return None
+
+    path = _auth_cache_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        auth = data.get("auth")
+        exp = int(data.get("expires_at", 0) or 0)
+        if not auth:
+            return None
+        if time.time() >= exp:
+            return None
+        return str(auth)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        # Cache corruption should not break the tool.
+        return None
+
+
+def _save_cached_auth(auth: str) -> None:
+    cache_seconds = int(os.environ.get("FRESHRSS_AUTH_CACHE_SECONDS", "0") or "0")
+    if cache_seconds <= 0:
+        return
+
+    path = _auth_cache_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    tmp = path + ".tmp"
+    payload = {
+        "auth": auth,
+        "expires_at": int(time.time()) + cache_seconds,
+    }
+
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+
+    # Restrict permissions: 0600
+    os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
+    os.replace(tmp, path)
+
+
 def _http(
     method: str,
     url: str,
@@ -68,11 +133,13 @@ def _http(
     timeout: int = 30,
 ) -> Tuple[int, Dict[str, str], bytes]:
     if params:
-        qs = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
+        qs = urllib.parse.urlencode(
+            {k: v for k, v in params.items() if v is not None}, doseq=True
+        )
         url = url + ("&" if "?" in url else "?") + qs
 
     data: Optional[bytes] = None
-    req_headers = {"User-Agent": "freshrss-tool/0.1"}
+    req_headers = {"User-Agent": "freshrss-tool/0.2"}
     if headers:
         req_headers.update(headers)
 
@@ -111,7 +178,7 @@ def _maybe_json(body: bytes, content_type: str) -> Any:
 def clientlogin(user: str, passwd: str) -> str:
     """Get GoogleLogin auth token from ClientLogin."""
     url = freshrss_api_base() + "/accounts/ClientLogin"
-    status, hdrs, body = _http("POST", url, form={"Email": user, "Passwd": passwd})
+    status, _hdrs, body = _http("POST", url, form={"Email": user, "Passwd": passwd})
     if status >= 400:
         raise HttpError(status, body.decode("utf-8", errors="replace"), url)
 
@@ -129,7 +196,7 @@ def clientlogin(user: str, passwd: str) -> str:
 def authed_get(path: str, auth: str, params: Optional[Dict[str, Any]] = None) -> Any:
     url = freshrss_api_base() + path
     headers = {"Authorization": f"GoogleLogin auth={auth}"}
-    status, hdrs, body = _http("GET", url, headers=headers, params=params)
+    _status, hdrs, body = _http("GET", url, headers=headers, params=params)
     return _maybe_json(body, hdrs.get("content-type", ""))
 
 
@@ -148,7 +215,7 @@ def authed_post(
         else:
             data = list(data) + [("T", write_token)]
 
-    status, hdrs, body = _http("POST", url, headers=headers, form=data)
+    _status, hdrs, body = _http("POST", url, headers=headers, form=data)
     return _maybe_json(body, hdrs.get("content-type", ""))
 
 
@@ -168,26 +235,48 @@ def iso(ts: Optional[int]) -> str:
         return str(ts)
 
 
+def _item_link(item: Dict[str, Any]) -> str:
+    for alt in item.get("alternate") or []:
+        if isinstance(alt, dict) and alt.get("href"):
+            return str(alt["href"])
+    return ""
+
+
 def pretty_items(items: List[Dict[str, Any]]) -> str:
     lines: List[str] = []
     for it in items:
         title = (it.get("title") or "").strip()
-        url = ""
-        for alt in it.get("alternate") or []:
-            if isinstance(alt, dict) and alt.get("href"):
-                url = alt["href"]
-                break
+        url = _item_link(it)
         published = iso(it.get("published"))
         lines.append(f"- {title}\n  {url}\n  {published}")
     return "\n".join(lines)
 
 
+def fetch_unread(auth: str, n: int) -> Dict[str, Any]:
+    params: Dict[str, Any] = {
+        "output": "json",
+        "n": n,
+        # Exclude read items.
+        "xt": "user/-/state/com.google/read",
+    }
+    data = authed_get("/reader/api/0/stream/contents/reading-list", auth, params=params)
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Unexpected unread response: {data!r}")
+    return data
+
+
 def _auth_from_op() -> str:
+    cached = _load_cached_auth()
+    if cached:
+        return cached
+
     user_ref = os.environ.get("FRESHRSS_USER_REF", DEFAULT_USER_REF)
     pass_ref = os.environ.get("FRESHRSS_PASS_REF", DEFAULT_PASS_REF)
     user = op_read(user_ref)
     passwd = op_read(pass_ref)
-    return clientlogin(user, passwd)
+    auth = clientlogin(user, passwd)
+    _save_cached_auth(auth)
+    return auth
 
 
 def cmd_counts(args: argparse.Namespace) -> None:
@@ -198,26 +287,18 @@ def cmd_counts(args: argparse.Namespace) -> None:
 
 def cmd_unread(args: argparse.Namespace) -> None:
     auth = _auth_from_op()
+    data = fetch_unread(auth, args.n)
 
-    params: Dict[str, Any] = {
-        "output": "json",
-        "n": args.n,
-        # Exclude read items.
-        "xt": "user/-/state/com.google/read",
-    }
-    data = authed_get("/reader/api/0/stream/contents/reading-list", auth, params=params)
-
-    if args.pretty and isinstance(data, dict) and isinstance(data.get("items"), list):
+    if args.pretty and isinstance(data.get("items"), list):
         print(pretty_items(data["items"]))
     else:
-        print(json.dumps(data, indent=2, sort_keys=True) if not isinstance(data, str) else data)
+        print(json.dumps(data, indent=2, sort_keys=True))
 
 
 def cmd_mark_read(args: argparse.Namespace) -> None:
     auth = _auth_from_op()
     write_token = get_write_token(auth)
 
-    # Mark items as read via edit-tag endpoint.
     form: List[Tuple[str, Any]] = [
         ("ac", "edit-tags"),
         ("a", "user/-/state/com.google/read"),
@@ -227,6 +308,71 @@ def cmd_mark_read(args: argparse.Namespace) -> None:
 
     resp = authed_post("/reader/api/0/edit-tag", auth, data=form, write_token=write_token)
     print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def _parse_indices(values: List[str]) -> List[int]:
+    out: List[int] = []
+    for v in values:
+        for part in v.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            out.append(int(part))
+    return out
+
+
+def cmd_triage(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    data = fetch_unread(auth, args.n)
+    items = data.get("items")
+    if not isinstance(items, list):
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return
+
+    # Print triage list.
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return
+
+    lines: List[str] = []
+    for idx, it in enumerate(items, start=1):
+        item_id = it.get("id", "")
+        title = (it.get("title") or "").strip()
+        url = _item_link(it)
+        published = iso(it.get("published"))
+        lines.append(f"{idx:>2}. {title}\n    {url}\n    id={item_id}  {published}")
+
+    print("\n".join(lines))
+
+    if args.print_ids:
+        print("\n# ids")
+        for it in items:
+            if it.get("id"):
+                print(it["id"])
+
+    if args.mark_read:
+        indices = _parse_indices(args.mark_read)
+        chosen: List[str] = []
+        for i in indices:
+            if i < 1 or i > len(items):
+                raise RuntimeError(f"Index out of range: {i} (1..{len(items)})")
+            item_id = items[i - 1].get("id")
+            if item_id:
+                chosen.append(str(item_id))
+
+        if chosen:
+            write_token = get_write_token(auth)
+            form: List[Tuple[str, Any]] = [
+                ("ac", "edit-tags"),
+                ("a", "user/-/state/com.google/read"),
+            ]
+            for item_id in chosen:
+                form.append(("i", item_id))
+            resp = authed_post("/reader/api/0/edit-tag", auth, data=form, write_token=write_token)
+            if args.quiet:
+                return
+            print("\n# mark-read result")
+            print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -243,6 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
 
             Optional:
               - FRESHRSS_USER_REF / FRESHRSS_PASS_REF (1Password refs)
+              - FRESHRSS_AUTH_CACHE_SECONDS (enable short-lived on-disk auth token cache)
             """
         ).strip(),
     )
@@ -260,6 +407,21 @@ def build_parser() -> argparse.ArgumentParser:
     c_mark = sub.add_parser("mark-read", help="Mark items read")
     c_mark.add_argument("--id", action="append", required=True, help="Item id (repeatable)")
     c_mark.set_defaults(func=cmd_mark_read)
+
+    c_triage = sub.add_parser(
+        "triage",
+        help="Show a numbered list of unread items (optionally mark selected ones read)",
+    )
+    c_triage.add_argument("--n", type=int, default=30, help="Number of items")
+    c_triage.add_argument("--json", action="store_true", help="Raw JSON output")
+    c_triage.add_argument(
+        "--mark-read",
+        action="append",
+        help="Mark item(s) read by index (e.g. --mark-read 1,2,5). Repeatable.",
+    )
+    c_triage.add_argument("--quiet", action="store_true", help="No result output")
+    c_triage.add_argument("--print-ids", action="store_true", help="Also print the ids")
+    c_triage.set_defaults(func=cmd_triage)
 
     return p
 

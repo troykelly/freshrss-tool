@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  python-compile:
+  python:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -13,5 +13,6 @@ jobs:
         with:
           python-version: '3.11'
       - name: Compile
-        run: |
-          python3 -m py_compile scripts/freshrss.py
+        run: python3 -m py_compile scripts/freshrss.py
+      - name: Tests
+        run: python3 -m unittest -v
