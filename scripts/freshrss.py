@@ -376,6 +376,15 @@ def fetch_subscriptions(auth: str) -> Dict[str, Any]:
     return data
 
 
+def _feed_stream_id(feed_url: str) -> str:
+    """Build a stream id for a feed URL.
+
+    Google Reader-style APIs typically use: s=feed/<urlencoded feed url>
+    """
+    feed_url = (feed_url or "").strip()
+    return "feed/" + urllib.parse.quote(feed_url, safe="")
+
+
 def edit_subscription(
     auth: str,
     action: str,
@@ -385,29 +394,69 @@ def edit_subscription(
 ) -> Any:
     """Subscribe/unsubscribe or edit a feed subscription.
 
-    Google Reader API conventions (FreshRSS):
-      - POST /reader/api/0/subscription/edit
-      - ac=subscribe|unsubscribe|edit
-      - s=feed/<feed_url>
-      - t=<title> (optional, for edit)
-      - a=user/-/label/<label> (repeatable) (optional)
+    FreshRSS implements the Google Reader compatible API, but behaviour can vary.
 
-    Note: server behavior varies across Google Reader compatible implementations.
+    For subscribe, we prefer `/subscription/quickadd` because it is broadly
+    compatible across implementations. If title/labels are provided, we follow
+    up with an `edit` call to set metadata.
+
+    Endpoints:
+      - POST /reader/api/0/subscription/quickadd   (quickadd=<feed_url>)
+      - POST /reader/api/0/subscription/edit       (ac=unsubscribe|edit, s=<stream id>)
+
+    Note: server behaviour varies across Google Reader compatible implementations.
     """
     write_token = get_write_token(auth)
-    form: List[Tuple[str, Any]] = [("ac", action), ("s", f"feed/{feed_url}")]
+
+    stream_id = _feed_stream_id(feed_url)
+
+    if action == "subscribe":
+        # 1) Subscribe (broad compatibility)
+        resp = authed_post(
+            "/reader/api/0/subscription/quickadd",
+            auth,
+            data=[("quickadd", (feed_url or "").strip())],
+            write_token=write_token,
+        )
+
+        # 2) Optionally set metadata (title/labels)
+        if title or (labels and len(labels) > 0):
+            form: List[Tuple[str, Any]] = [("ac", "edit"), ("s", stream_id)]
+            if title:
+                form.append(("t", title))
+            for lab in labels or []:
+                lab = (lab or "").strip()
+                if not lab:
+                    continue
+                form.append(("a", f"user/-/label/{lab}"))
+            try:
+                authed_post(
+                    "/reader/api/0/subscription/edit",
+                    auth,
+                    data=form,
+                    write_token=write_token,
+                )
+            except HttpError:
+                # Some FreshRSS deployments reject edit-tagging a subscription
+                # (e.g. label/title updates) even though quickadd succeeded.
+                # Subscribe is the primary goal; treat metadata as best-effort.
+                pass
+        return resp
+
+    # unsubscribe/edit
+    form2: List[Tuple[str, Any]] = [("ac", action), ("s", stream_id)]
     if title:
-        form.append(("t", title))
+        form2.append(("t", title))
     for lab in labels or []:
         lab = (lab or "").strip()
         if not lab:
             continue
-        form.append(("a", f"user/-/label/{lab}"))
+        form2.append(("a", f"user/-/label/{lab}"))
 
     return authed_post(
         "/reader/api/0/subscription/edit",
         auth,
-        data=form,
+        data=form2,
         write_token=write_token,
     )
 
