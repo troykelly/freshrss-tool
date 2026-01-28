@@ -364,6 +364,168 @@ def cmd_counts(args: argparse.Namespace) -> None:
     print(json.dumps(data, indent=2, sort_keys=True))
 
 
+# -----------------
+# Feed management
+# -----------------
+
+def fetch_subscriptions(auth: str) -> Dict[str, Any]:
+    """List subscriptions (feeds) configured in FreshRSS."""
+    data = authed_get("/reader/api/0/subscription/list", auth, params={"output": "json"})
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Unexpected subscription list response: {data!r}")
+    return data
+
+
+def edit_subscription(
+    auth: str,
+    action: str,
+    feed_url: str,
+    title: Optional[str] = None,
+    labels: Optional[List[str]] = None,
+) -> Any:
+    """Subscribe/unsubscribe or edit a feed subscription.
+
+    Google Reader API conventions (FreshRSS):
+      - POST /reader/api/0/subscription/edit
+      - ac=subscribe|unsubscribe|edit
+      - s=feed/<feed_url>
+      - t=<title> (optional, for edit)
+      - a=user/-/label/<label> (repeatable) (optional)
+
+    Note: server behavior varies across Google Reader compatible implementations.
+    """
+    write_token = get_write_token(auth)
+    form: List[Tuple[str, Any]] = [("ac", action), ("s", f"feed/{feed_url}")]
+    if title:
+        form.append(("t", title))
+    for lab in labels or []:
+        lab = (lab or "").strip()
+        if not lab:
+            continue
+        form.append(("a", f"user/-/label/{lab}"))
+
+    return authed_post(
+        "/reader/api/0/subscription/edit",
+        auth,
+        data=form,
+        write_token=write_token,
+    )
+
+
+def _pretty_subscriptions(data: Dict[str, Any]) -> str:
+    subs = data.get("subscriptions")
+    if not isinstance(subs, list):
+        return json.dumps(data, indent=2, sort_keys=True)
+
+    lines: List[str] = []
+    for s in subs:
+        if not isinstance(s, dict):
+            continue
+        title = str(s.get("title") or "").strip()
+        feed_id = str(s.get("id") or "")
+        url = str(s.get("htmlUrl") or "")
+        cats = []
+        for c in s.get("categories") or []:
+            if isinstance(c, dict) and c.get("label"):
+                cats.append(str(c.get("label")))
+        cats_s = ", ".join(cats)
+        meta = " · ".join([x for x in [feed_id, cats_s] if x])
+        if meta:
+            lines.append(f"- {title}\n  {url}\n  {meta}")
+        else:
+            lines.append(f"- {title}\n  {url}")
+    return "\n".join(lines)
+
+
+def _check_url_reachable(url: str, timeout: int = 10) -> Tuple[bool, Optional[str]]:
+    """Best-effort reachability check for a feed URL.
+
+    Returns (ok, hint). hint is used to suggest a possible fix.
+
+    This does not require FreshRSS auth; it checks the feed origin URL directly.
+    """
+    url = (url or "").strip()
+    if not url:
+        return False, "empty url"
+
+    # Try the provided URL.
+    try:
+        _http("GET", url, timeout=timeout)
+        return True, None
+    except Exception:
+        pass
+
+    # Heuristic: try http -> https upgrade.
+    if url.startswith("http://"):
+        https = "https://" + url[len("http://") :]
+        try:
+            _http("GET", https, timeout=timeout)
+            return False, f"reachable over https: {https}"
+        except Exception:
+            return False, "unreachable"
+
+    return False, "unreachable"
+
+
+def cmd_feeds_list(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    data = fetch_subscriptions(auth)
+    if args.pretty:
+        print(_pretty_subscriptions(data))
+    else:
+        print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def cmd_feeds_add(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_subscription(auth, action="subscribe", feed_url=args.url, title=args.title, labels=args.label)
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_feeds_remove(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    resp = edit_subscription(auth, action="unsubscribe", feed_url=args.url)
+    print(json.dumps(resp, indent=2, sort_keys=True) if not isinstance(resp, str) else resp)
+
+
+def cmd_feeds_check(args: argparse.Namespace) -> None:
+    auth = _auth_from_op()
+    data = fetch_subscriptions(auth)
+    subs = data.get("subscriptions")
+    if not isinstance(subs, list):
+        raise RuntimeError("Unexpected subscription list format")
+
+    results: List[Dict[str, Any]] = []
+
+    for s in subs:
+        if not isinstance(s, dict):
+            continue
+        title = str(s.get("title") or "").strip()
+        url = str(s.get("htmlUrl") or "").strip()
+        ok, hint = _check_url_reachable(url, timeout=int(args.timeout))
+        entry: Dict[str, Any] = {"title": title, "url": url, "ok": ok}
+        if hint:
+            entry["hint"] = hint
+        results.append(entry)
+
+        if (not ok) and hint and hint.startswith("reachable over https:") and args.apply:
+            https = hint.split(":", 1)[1].strip()
+            # Replace subscription by unsubscribing old and subscribing new.
+            # This is a best-effort repair; server behavior may vary.
+            edit_subscription(auth, action="unsubscribe", feed_url=url)
+            edit_subscription(auth, action="subscribe", feed_url=https)
+
+    if args.pretty:
+        for r in results:
+            status = "OK" if r.get("ok") else "FAIL"
+            line = f"- [{status}] {r.get('title') or ''}\n  {r.get('url') or ''}"
+            if r.get("hint"):
+                line += f"\n  {r['hint']}"
+            print(line)
+    else:
+        print(json.dumps({"items": results}, indent=2, sort_keys=True))
+
+
 def cmd_unread(args: argparse.Namespace) -> None:
     auth = _auth_from_op()
     data = fetch_unread(auth, args.n)
@@ -782,6 +944,41 @@ def build_parser() -> argparse.ArgumentParser:
     c_triage.add_argument("--quiet", action="store_true", help="No result output")
     c_triage.add_argument("--print-ids", action="store_true", help="Also print the ids")
     c_triage.set_defaults(func=cmd_triage)
+
+    # Feed management
+    c_feeds = sub.add_parser("feeds", help="Manage feed subscriptions")
+    feeds_sub = c_feeds.add_subparsers(dest="feeds_cmd", required=True)
+
+    c_feeds_list = feeds_sub.add_parser("list", help="List configured feeds/subscriptions")
+    c_feeds_list.add_argument("--pretty", action="store_true", help="Human-friendly output")
+    c_feeds_list.set_defaults(func=cmd_feeds_list)
+
+    c_feeds_add = feeds_sub.add_parser("add", help="Subscribe to a new feed")
+    c_feeds_add.add_argument("--url", required=True, help="Feed URL")
+    c_feeds_add.add_argument("--title", help="Optional title (if server supports)")
+    c_feeds_add.add_argument(
+        "--label",
+        action="append",
+        help="Optional label/category (repeatable). Example: --label News",
+    )
+    c_feeds_add.set_defaults(func=cmd_feeds_add)
+
+    c_feeds_rm = feeds_sub.add_parser("remove", help="Unsubscribe from a feed")
+    c_feeds_rm.add_argument("--url", required=True, help="Feed URL")
+    c_feeds_rm.set_defaults(func=cmd_feeds_remove)
+
+    c_feeds_check = feeds_sub.add_parser(
+        "check",
+        help="Check feed URLs for reachability; optionally attempt safe repairs",
+    )
+    c_feeds_check.add_argument("--timeout", type=int, default=10, help="Per-feed timeout (seconds)")
+    c_feeds_check.add_argument("--pretty", action="store_true", help="Human-friendly output")
+    c_feeds_check.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply safe fixes where possible (currently: http→https replacement)",
+    )
+    c_feeds_check.set_defaults(func=cmd_feeds_check)
 
     return p
 

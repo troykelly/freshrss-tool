@@ -43,6 +43,26 @@ class FreshRSSTests(unittest.TestCase):
                 auth = freshrss.clientlogin("u", "p")
                 self.assertEqual(auth, "token123")
 
+    def test_edit_subscription_builds_form_subscribe(self):
+        with mock.patch.object(freshrss, "get_write_token", return_value="WT"):
+            with mock.patch.object(freshrss, "authed_post") as ap:
+                freshrss.edit_subscription(
+                    auth="AUTH",
+                    action="subscribe",
+                    feed_url="https://example.com/feed.xml",
+                    title="Example",
+                    labels=["News", "Tech"],
+                )
+                args, kwargs = ap.call_args
+                self.assertEqual(args[0], "/reader/api/0/subscription/edit")
+                form = kwargs["data"]
+                self.assertIn(("ac", "subscribe"), form)
+                self.assertIn(("s", "feed/https://example.com/feed.xml"), form)
+                self.assertIn(("t", "Example"), form)
+                self.assertIn(("a", "user/-/label/News"), form)
+                self.assertIn(("a", "user/-/label/Tech"), form)
+                self.assertEqual(kwargs["write_token"], "WT")
+
     def test_edit_tags_builds_form(self):
         # Ensure we send expected edit-tag fields.
         with mock.patch.object(freshrss, "get_write_token", return_value="WT"):
