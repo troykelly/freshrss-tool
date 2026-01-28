@@ -43,6 +43,35 @@ class FreshRSSTests(unittest.TestCase):
                 auth = freshrss.clientlogin("u", "p")
                 self.assertEqual(auth, "token123")
 
+    def test_edit_subscription_uses_quickadd_then_edit_for_metadata(self):
+        with mock.patch.object(freshrss, "get_write_token", return_value="WT"):
+            with mock.patch.object(freshrss, "authed_post") as ap:
+                freshrss.edit_subscription(
+                    auth="AUTH",
+                    action="subscribe",
+                    feed_url="https://example.com/feed.xml",
+                    title="Example",
+                    labels=["News", "Tech"],
+                )
+
+                # First call: quickadd
+                first_args, first_kwargs = ap.call_args_list[0]
+                self.assertEqual(first_args[0], "/reader/api/0/subscription/quickadd")
+                self.assertIn(("quickadd", "https://example.com/feed.xml"), first_kwargs["data"])
+                self.assertEqual(first_kwargs["write_token"], "WT")
+
+                # Second call: subscription/edit to apply title/labels
+                second_args, second_kwargs = ap.call_args_list[1]
+                self.assertEqual(second_args[0], "/reader/api/0/subscription/edit")
+                form = second_kwargs["data"]
+                self.assertIn(("ac", "edit"), form)
+                # stream id uses url-encoding
+                self.assertIn(("s", "feed/https%3A%2F%2Fexample.com%2Ffeed.xml"), form)
+                self.assertIn(("t", "Example"), form)
+                self.assertIn(("a", "user/-/label/News"), form)
+                self.assertIn(("a", "user/-/label/Tech"), form)
+                self.assertEqual(second_kwargs["write_token"], "WT")
+
     def test_edit_tags_builds_form(self):
         # Ensure we send expected edit-tag fields.
         with mock.patch.object(freshrss, "get_write_token", return_value="WT"):
